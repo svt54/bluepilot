@@ -51,7 +51,7 @@ class LongControl:
   def reset(self):
     self.pid.reset()
 
-  def update(self, active, CS, a_target, should_stop, accel_limits):
+  def update(self, active, CS, a_target, should_stop, accel_limits, *, soften_cruise_braking=False):
     """Update longitudinal control. This updates the state machine and runs a PID loop"""
     self.pid.neg_limit = accel_limits[0]
     self.pid.pos_limit = accel_limits[1]
@@ -73,6 +73,10 @@ class LongControl:
 
     else:  # LongCtrlState.pid
       error = a_target - CS.aEgo
+      # This controller uses only the integral term plus feedforward. Scale
+      # braking buildup while leaving positive correction and unwinding intact.
+      if soften_cruise_braking and error < 0.:
+        error *= 0.5
       output_accel = self.pid.update(error, speed=CS.vEgo,
                                      feedforward=a_target)
 

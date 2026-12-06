@@ -11,6 +11,7 @@ from openpilot.common.realtime import config_realtime_process, DT_CTRL, Priority
 from openpilot.common.swaglog import cloudlog
 
 from opendbc.car.car_helpers import interfaces
+from opendbc.car.ford.values import CAR as FORD_CAR
 from opendbc.car.vehicle_model import VehicleModel
 from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
@@ -135,7 +136,22 @@ class Controls(ControlsExt):
 
     # accel PID loop
     pid_accel_limits = self.CI.get_pid_accel_limits(self.CP, self.CP_SP, CS.vEgo, CS.vCruise * CV.KPH_TO_MS)
-    actuators.accel = float(self.LoC.update(CC.longActive, CS, long_plan.aTarget, long_plan.shouldStop, pid_accel_limits))
+    # Ease negative integral buildup during mild Lightning speed corrections.
+    radar = self.sm['radarState']
+    speed_mph = CS.vEgo * CV.MS_TO_MPH
+    set_speed_mph = CS.vCruise * CV.KPH_TO_MPH
+    soften_cruise_braking = (self.CP.carFingerprint == FORD_CAR.FORD_F_150_LIGHTNING_MK1 and
+                             self.CP.openpilotLongitudinalControl and CC.longActive and
+                             self.sm.alive['radarState'] and self.sm.valid['radarState'] and
+                             not radar.leadOne.present and not radar.leadTwo.present and
+                             long_plan.longitudinalPlanSource == log.LongitudinalPlan.LongitudinalPlanSource.cruise and
+                             not long_plan.shouldStop and not CS.brakePressed and not CS.gasPressed and
+                             not self.sm['driverMonitoringState'].noResponseForceDecel and
+                             self.sm['selfdriveState'].state != State.softDisabling and
+                             10. < speed_mph < 45. and 10. < set_speed_mph < 45. and
+                             abs(speed_mph - set_speed_mph) < 2. and -0.48 < long_plan.aTarget <= 0.)
+    actuators.accel = float(self.LoC.update(CC.longActive, CS, long_plan.aTarget, long_plan.shouldStop, pid_accel_limits,
+                                            soften_cruise_braking=soften_cruise_braking))
 
     # Steering PID loop and lateral MPC
     # Reset desired curvature to current to avoid violating the limits on engage
