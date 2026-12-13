@@ -1,3 +1,5 @@
+import math
+
 import pyray as rl
 from openpilot.common.params import Params
 from opendbc.bluepilot_lateral.core.lateral_curv_ext import PrimaryLateralControl
@@ -10,6 +12,7 @@ from openpilot.selfdrive.ui.sunnypilot.mici.onroad.hud_renderer import HudRender
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.selfdrive.ui.bp.mici.onroad.powerflow_gauge import MiciPowerflowGauge
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
+from openpilot.selfdrive.ui.bp.lib.jetlink_status import StatusReader
 from openpilot.selfdrive.ui.bp.lib.steering_wheel_style import (
   ensure_steering_wheel_icon_style_initialized,
   get_steering_wheel_icon_style,
@@ -36,6 +39,8 @@ class MiciHudRendererBP(HudRendererSP):
     self._bp_params = Params()
     self._brakes_on = False
     self._power_flow = MiciPowerflowGauge()
+    self._jetlink_status_reader = StatusReader()
+    self._jetlink_status = None
     self._txt_wheel_comma_3x = gui_app.texture("icons/chffr_wheel.png", self._txt_wheel.width, self._txt_wheel.height)
     self._animate_steering_wheel = self._bp_params.get_bool("BPAnimateSteeringWheel")
     self._wheel_icon_style = ensure_steering_wheel_icon_style_initialized(self._bp_params, SteeringWheelIconStyle.COMMA_4)
@@ -52,6 +57,7 @@ class MiciHudRendererBP(HudRendererSP):
 
   def _update_state(self) -> None:
     super()._update_state()
+    self._jetlink_status = self._jetlink_status_reader.get()
 
     # BluePilot: Refresh the shared wheel-animation toggle periodically.
     self._animate_wheel_param_counter += 1
@@ -79,6 +85,24 @@ class MiciHudRendererBP(HudRendererSP):
       self.lateral_mode = sm['controllerStateBP'].activeLateralMode if sm.alive['controllerStateBP'] else None
 
     bp_ui_log.state("MiciHudRenderer", "brakes_on", self._brakes_on)
+
+  def _draw_model_source(self, rect: rl.Rectangle) -> None:
+    status = self._jetlink_status
+    if status is None or not status.present or status.phase not in ("prepared", "waiting", "active"):
+      super()._draw_model_source(rect)
+      return
+    sm = ui_state.sm
+    controls = sm["carControl"]
+    controlling = (sm.recv_frame["carControl"] >= ui_state.started_frame and
+                   sm.alive["carControl"] and sm.valid["carControl"] and (controls.latActive or controls.longActive))
+    big_model = (status.active and sm.recv_frame["modelV2"] > ui_state.started_frame and
+                 sm.alive["modelV2"] and sm.valid["modelV2"] and sm["modelV2"].big)
+    opacity = 255 if big_model and controlling else round(165 + 65 * math.cos(math.tau * rl.get_time() / 1.6))
+
+    # Leave the rightmost part of the road view for the lead/speed readout.
+    icon = self._txt_chestnut_green
+    pos = rl.Vector2(rect.x + rect.width - 90 - icon.width, rect.y + rect.height - 25 - icon.height)
+    rl.draw_texture_ex(icon, pos, 0.0, 1.0, rl.Color(255, 255, 255, opacity))
 
   def _draw_steering_wheel(self, rect: rl.Rectangle) -> None:
     """Override to add brake status coloring to wheel icon, powerflow gauge, and lateral control overlay."""

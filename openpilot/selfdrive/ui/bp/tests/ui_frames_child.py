@@ -16,6 +16,9 @@ import os
 import sys
 import time
 import traceback
+from functools import partial
+from types import SimpleNamespace
+from unittest.mock import patch
 
 FAMILY = sys.argv[1]
 if FAMILY == "tici":
@@ -192,6 +195,7 @@ def build_messages(opts: dict) -> dict:
   n = 33
   x = np.linspace(0.0, 100.0, n)
   md = msg("modelV2")
+  md.big = bool(opts.get("big_model"))
   md.position.x, md.position.y, md.position.z = x.tolist(), (0.0005 * x ** 2).tolist(), [0.0] * n
   md.acceleration.x = np.linspace(0.5, -0.5, n).tolist()
   lanes = md.init("laneLines", 4)
@@ -453,6 +457,41 @@ def main() -> None:
         if missing or unexpected:
           raise AssertionError(f"draw methods never called: {missing}; called but shouldn't be: {unexpected}")
       attempt(f"onroad/{name}", run)
+
+    if FAMILY == "mici":
+      def gpu_icon(phase, present, big_model, engaged, expected):
+        feed(build_messages({"big_model": big_model, "engaged": engaged}))
+        view = view_cls()
+        view.show_event()
+        hud = view._hud_renderer
+        status = SimpleNamespace(phase=phase, present=present, active=phase == "active")
+        draw_texture_ex = rl.draw_texture_ex
+        opacities = []
+
+        def capture(texture, position, rotation, scale, tint):
+          if texture.id == hud._txt_chestnut_green.id:
+            opacities.append(tint.a)
+          return draw_texture_ex(texture, position, rotation, scale, tint)
+
+        with patch.object(hud._jetlink_status_reader, "get", return_value=status), patch.object(rl, "draw_texture_ex", capture):
+          draw(view, FRAMES, send_frame)
+        view.hide_event()
+        if expected == "hidden":
+          assert not opacities, opacities
+        elif expected == "solid":
+          assert opacities and opacities[-1] == 255, opacities
+        else:
+          assert opacities and all(100 <= alpha <= 230 for alpha in opacities), opacities
+
+      for name, phase, present, big_model, engaged, expected in (
+        ("ready on small model", "waiting", True, False, True, "pulse"),
+        ("big model disengaged", "active", True, True, False, "pulse"),
+        ("big model controlling", "active", True, True, True, "solid"),
+        ("small model after fallback", "active", True, False, True, "pulse"),
+        ("host disconnected", "prepared", False, False, False, "hidden"),
+        ("host preparing", "preparing", True, False, False, "hidden"),
+      ):
+        attempt(f"onroad/JetLink GPU {name}", partial(gpu_icon, phase, present, big_model, engaged, expected))
 
     if FAMILY == "tici":
       def lead_overlay_tracks_lateral_motion():
