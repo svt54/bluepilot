@@ -28,6 +28,7 @@ from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfac
 from openpilot.common.bluepilot import is_bluepilot
 if is_bluepilot():
   from openpilot.bluepilot.selfdrive.car.bp_card_publisher import publish_controller_state_bp, publish_car_state_bp
+  from openpilot.bluepilot.selfdrive.car.lightning_cruise_regen import SERVICES as CRUISE_REGEN_SERVICES, add_cruise_regen_permission
 # BluePilot: crash reporting; does nothing when it can't run
 from openpilot.common.bluepilot import sentry
 # End BluePilot
@@ -78,7 +79,13 @@ class Car:
 
   def __init__(self, CI=None, RI=None) -> None:
     self.can_sock = messaging.sub_sock('can', timeout=20)
-    self.sm = messaging.SubMaster(['pandaStates', 'carControl', 'onroadEvents'] + ['carControlSP', 'longitudinalPlanSP'])
+    services = ['pandaStates', 'carControl', 'onroadEvents', 'carControlSP', 'longitudinalPlanSP']
+    # BluePilot: require current planner and radar inputs for Lightning cruise regen.
+    if is_bluepilot():
+      services.extend(service for service in CRUISE_REGEN_SERVICES if service not in services)
+    self.lightning_cruise_regen = False
+    # End BluePilot
+    self.sm = messaging.SubMaster(services)
     # BluePilot: added controllerStateBP, carStateBP to PubMaster
     self.pm = messaging.PubMaster(['sendcan', 'carState', 'carParams', 'carOutput', 'radarTracks'] + ['carParamsSP', 'carStateSP',
                                                                                                   'controllerStateBP', 'carStateBP'])
@@ -291,7 +298,12 @@ class Car:
     if self.sm.all_alive(['carControl']):
       # send car controls over can
       now_nanos = self.can_log_mono_time if REPLAY else int(time.monotonic() * 1e9)
-      self.last_actuators_output, can_sends = self.CI.apply(CC, convert_carControlSP(CC_SP), now_nanos)
+      car_control_sp = convert_carControlSP(CC_SP)
+      # BluePilot: ordinary no-lead cruise may use the Lightning's propulsion channel first.
+      if is_bluepilot() and self.lightning_cruise_regen and self.sm.valid['carControl']:
+        add_cruise_regen_permission(self.sm, car_control_sp, now_nanos)
+      # End BluePilot
+      self.last_actuators_output, can_sends = self.CI.apply(CC, car_control_sp, now_nanos)
       self.pm.send('sendcan', can_list_to_can_capnp(can_sends, msgtype='sendcan', valid=CS.canValid))
 
       self.CC_prev = CC
@@ -319,6 +331,10 @@ class Car:
     while not evt.is_set():
       self.is_metric = self.params.get_bool("IsMetric")
       self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)
+      # BluePilot: use the configured Lightning cruise regen default when no value is saved.
+      if is_bluepilot() and self.CP.carFingerprint == "FORD_F_150_LIGHTNING_MK1":
+        self.lightning_cruise_regen = bool(self.params.get("BPLightningCruiseRegen", return_default=True))
+      # End BluePilot
 
       # sunnypilot
       self.v_cruise_helper.read_custom_set_speed_params()
